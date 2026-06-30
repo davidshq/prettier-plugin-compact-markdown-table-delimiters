@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import prettier from "prettier";
 
 import plugin, { compactMarkdownTableDelimiterRows } from "../index.js";
 
-test("compactMarkdownTableDelimiterRows compacts wide delimiter rows", () => {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const fixturesDir = path.join(__dirname, "fixtures");
+
+function getPipeColumns(line) {
+  return [...line.matchAll(/\|/g)].map((match) => match.index);
+}
+
+test("compactMarkdownTableDelimiterRows aligns columns when rows fit printWidth", () => {
   const input = [
     "| Name | Description                         |",
     "| ---- | ----------------------------------- |",
@@ -16,10 +26,139 @@ test("compactMarkdownTableDelimiterRows compacts wide delimiter rows", () => {
   assert.equal(
     output,
     [
-      "| Name | Description                         |",
-      "| --- | --- |",
-      "| foo  | a very very very long description   |",
+      "| Name | Description                       |",
+      "| ---- | --------------------------------- |",
+      "| foo  | a very very very long description |",
     ].join("\n"),
+  );
+});
+
+test("compactMarkdownTableDelimiterRows uses hybrid layout when only some rows fit printWidth", () => {
+  const input = [
+    "| Doc | Purpose |",
+    "| --- | --- |",
+    "| [recommendation-perspectives.md](../recommendation-perspectives.md) | Product thesis and EF/ADHD/GTD lenses |",
+  ].join("\n");
+
+  // At a tight width the Doc column cannot show the long link, so it stays at
+  // its header label and the link overflows on one line; Purpose still fits.
+  const narrow = compactMarkdownTableDelimiterRows(input, 80).split("\n");
+  assert.match(narrow[0], /^\| Doc \| Purpose +\|$/);
+  assert.match(narrow[1], /^\| --- \| -+ \|$/);
+  assert.ok(narrow[0].length <= 80);
+
+  // With more room the Doc column stretches to the link (the longest row that
+  // fits), so header, delimiter, and the link row share the Doc column edge.
+  const output = compactMarkdownTableDelimiterRows(input, 90);
+  const lines = output.split("\n");
+  const pipeColumns = lines.map(getPipeColumns);
+
+  assert.equal(pipeColumns[0][1], pipeColumns[1][1]);
+  assert.equal(pipeColumns[0][1], pipeColumns[2][1]);
+  assert.match(lines[0], /^\| Doc +\| Purpose \|$/);
+  assert.match(lines[1], /^\| -{3,} \| -{3,} \|$/);
+  assert.equal(lines[1].length, lines[0].length);
+  assert.match(
+    lines[2],
+    /^\| \[recommendation-perspectives\.md\]\(\.\.\/recommendation-perspectives\.md\) \| Product thesis and EF\/ADHD\/GTD lenses \|$/,
+  );
+  assert.ok(lines[1].length <= 90);
+});
+
+test("compactMarkdownTableDelimiterRows uses left-priority hybrid layout for wide trailing columns", () => {
+  const area = "Task workspace is just a name for how we party so har";
+  const screenshot =
+    "`05b`–`05d` (breadcrumbs, list, kanban); §5a bulk select (text-only) and this is how we do it";
+  const input = [
+    "| #   | Area                  | Screenshot prefix |",
+    "| --- | --------------------- | ----------------- |",
+    `| 5   | ${area} | ${screenshot} |`,
+    "| 12  | Comments, links, dependencies, checklists, recurrence | `12-related` |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input, 120);
+  const lines = output.split("\n");
+  const pipeColumns = lines.map(getPipeColumns);
+
+  assert.deepEqual(pipeColumns[0], pipeColumns[1]);
+  assert.deepEqual(pipeColumns[0], pipeColumns[3]);
+  assert.match(lines[0], /^\| #   \| Area {50}\| Screenshot prefix \|$/);
+  assert.match(lines[1], /^\| --- \| -{53} \| -{17} \|$/);
+  assert.match(lines[2], new RegExp(`^\\| 5   \\| ${area} \\| ${screenshot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\|$`));
+  assert.ok(lines[2].length > lines[0].length);
+  assert.match(
+    lines[3],
+    /^\| 12  \| Comments, links, dependencies, checklists, recurrence \| `12-related` {6}\|$/,
+  );
+  assert.ok(lines[0].length <= 120);
+  assert.ok(lines[1].length <= 120);
+});
+
+test("compactMarkdownTableDelimiterRows uses hybrid layout for sprint-style tables wider than printWidth", () => {
+  const input = [
+    "| Sprint | Scope |",
+    "| --- | --- |",
+    "| **A** | Tier 1 (#1–7) — validation, copy, destructive ordering. |",
+    "| **B** | Mobile tables (#8–9) + trash search (#11–12) + settings descriptions/timezone (#13–14). |",
+    "| **C** | Terminology + explainer (#15–16) + workspace/bulk/kanban discoverability (#17–22). |",
+    "| **Backlog** | Tier 3 and anything API-blocked or roadmap-sized. |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input, 80);
+  const lines = output.split("\n");
+  const pipeColumns = lines.map(getPipeColumns);
+
+  assert.ok(lines[0].length <= 80);
+  assert.ok(lines[1].length <= 80);
+  // Sprint keeps its natural width; Scope stretches to the longest row that
+  // fits (the **A** row), so header, delimiter, **A**, and **Backlog** align.
+  assert.deepEqual(pipeColumns[0], pipeColumns[1]);
+  assert.deepEqual(pipeColumns[0], pipeColumns[2]);
+  assert.deepEqual(pipeColumns[0], pipeColumns[5]);
+  assert.match(lines[0], /^\| Sprint +\| Scope +\|$/);
+  assert.match(lines[2], /^\| \*\*A\*\* +\| Tier 1 \(#1–7\)/);
+  assert.match(lines[5], /^\| \*\*Backlog\*\* \| Tier 3 /);
+  // Rows longer than the Scope column overflow on one line past it.
+  assert.ok(lines[3].length > lines[0].length);
+  assert.ok(lines[4].length > lines[0].length);
+  assert.doesNotMatch(output, /^\| -{80,} \| -{80,} \|$/m);
+});
+
+test("compactMarkdownTableDelimiterRows uses hybrid layout when delimiter row fits but rows differ in length", () => {
+  const input = [
+    "| Column | Meaning |",
+    "| --- | --- |",
+    "| **Current** | Live app captured from local seed data (no mockups). |",
+    "| **Recommended** | Same UI with proposed controls or copy injected in-page. Changed regions are ringed in emerald (`outline` + glow). Not shipped features — they illustrate audit recommendations. |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input, 120);
+  const lines = output.split("\n");
+  const pipeColumns = lines.map(getPipeColumns);
+
+  assert.deepEqual(pipeColumns[0], pipeColumns[1]);
+  assert.deepEqual(pipeColumns[0], pipeColumns[2]);
+  assert.match(lines[0], /^\| Column +\| Meaning +\|$/);
+  assert.match(lines[1], /^\| -{3,} \| -{3,} \|$/);
+  assert.match(lines[2], /^\| \*\*Current\*\* +\| Live app captured/);
+  assert.ok(lines[0].length <= 120);
+  assert.ok(lines[1].length <= 120);
+  assert.ok(lines[3].length > lines[0].length);
+  assert.match(lines[3], /^\| \*\*Recommended\*\* \| Same UI with proposed controls/);
+});
+
+test("compactMarkdownTableDelimiterRows uses hybrid layout when delimiter row fits at minimum width", () => {
+  const input = [
+    "| xy | a |",
+    "| --- | --- |",
+    "| z | hello |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input, 13);
+
+  assert.equal(
+    output,
+    ["| xy  | a   |", "| --- | --- |", "| z   | hello |"].join("\n"),
   );
 });
 
@@ -30,11 +169,11 @@ test("compactMarkdownTableDelimiterRows preserves alignment markers", () => {
   assert.equal(output, "| :--- | ---: | :---: |");
 });
 
-test("compactMarkdownTableDelimiterRows respects custom delimiter length", () => {
+test("compactMarkdownTableDelimiterRows compacts delimiter-only rows to minimum hyphens", () => {
   const input = "| ---- | -------- |";
-  const output = compactMarkdownTableDelimiterRows(input, 5);
+  const output = compactMarkdownTableDelimiterRows(input);
 
-  assert.equal(output, "| ----- | ----- |");
+  assert.equal(output, "| --- | --- |");
 });
 
 test("compactMarkdownTableDelimiterRows ignores delimiter-like rows in code fences", () => {
@@ -53,7 +192,7 @@ test("compactMarkdownTableDelimiterRows ignores delimiter-like rows in code fenc
   );
 });
 
-test("prettier.format keeps delimiter rows compact via the plugin parser", async () => {
+test("prettier.format aligns delimiter rows with column widths via the plugin parser", async () => {
   const input = [
     "| Name | Description |",
     "| --- | --- |",
@@ -65,18 +204,112 @@ test("prettier.format keeps delimiter rows compact via the plugin parser", async
     plugins: [plugin],
   });
 
-  assert.match(output, /\| --- \| --- \|\n/);
-  assert.doesNotMatch(output, /\| ---- \|/);
+  assert.match(output, /\| ---- \| -{3,}/);
+  assert.match(output, /\| Name \| Description\s+\|/);
+  assert.match(output, /\| foo  \| a very very very long description \|/);
 });
 
-test("prettier.format applies markdownTableDelimiterLength", async () => {
-  const input = "| Name | Description |\n| --- | --- |\n| foo | bar |\n";
+test("prettier.format compacts tables via the MDX parser", async () => {
+  const input = [
+    "| Name | Description |",
+    "| --- | --- |",
+    "| foo | bar |",
+    "",
+    "export const x = 1;",
+  ].join("\n");
+
+  const output = await prettier.format(input, {
+    parser: "mdx-compact-table-delimiters",
+    plugins: [plugin],
+  });
+
+  assert.match(output, /\| ---- \| -{3,}\s+\|/);
+  assert.match(output, /\| foo  \| bar\s+\|/);
+  assert.match(output, /export const x = 1;/);
+});
+
+test("compactMarkdownTableDelimiterRows compacts CRLF tables while preserving CRLF line endings", () => {
+  const input = [
+    "| Name | Description |",
+    "| ---- | ---------- |",
+    "| foo | bar |",
+  ].join("\r\n");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+
+  assert.match(output, /\r\n/);
+  assert.equal(output.split("\r\n").length, 3);
+  assert.match(output, /\| ---- \| -{3,} \|/);
+  assert.match(output, /\| foo  \| bar\s+\|/);
+});
+
+test("compactMarkdownTableDelimiterRows leaves carriage-return-only tables unchanged", () => {
+  const input = [
+    "| ---- | -------- |",
+    "| ---- | -------- |",
+    "| foo | bar |",
+  ].join("\r");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+
+  assert.equal(output, input);
+});
+
+test("compactMarkdownTableDelimiterRows drops padding when a two-column table exceeds printWidth", () => {
+  const input = [
+    "| verylongcell | b |",
+    "| --- | --- |",
+    "| c | d |",
+  ].join("\n");
+
+  const printWidth = 10;
+  const output = compactMarkdownTableDelimiterRows(input, printWidth);
+
+  assert.match(output, /\| --- \| --- \|/);
+  assert.match(output, /\| verylongcell \| b \|/);
+  assert.match(output, /\| c \| d \|/);
+  assert.doesNotMatch(output, /\| c            \| d \|/);
+});
+
+test("compactMarkdownTableDelimiterRows leaves ragged column counts with misaligned pipes", () => {
+  const input = [
+    "| A | B | C |",
+    "| --- | --- | --- |",
+    "| only two | cols |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+  const pipeColumns = output.split("\n").map(getPipeColumns);
+
+  assert.notDeepEqual(pipeColumns[0], pipeColumns[2]);
+  assert.equal(pipeColumns[2].length, 3);
+});
+
+test("compactMarkdownTableDelimiterRows rewrites 4-space-indented tables with 3-space indent", () => {
+  const input = [
+    "    | Name | Desc |",
+    "    | --- | --- |",
+    "    | foo | bar |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+
+  assert.match(output, /^   \| Name \| Desc \|$/m);
+  assert.match(output, /^   \| foo  \| bar  \|$/m);
+  assert.doesNotMatch(output, /^    \|/m);
+});
+
+test("prettier.format produces stable output for example.md", async () => {
+  const inputPath = path.join(__dirname, "..", "example.md");
+  const expectedPath = path.join(fixturesDir, "example.formatted.md");
+  const input = fs.readFileSync(inputPath, "utf8");
+  const expected = fs.readFileSync(expectedPath, "utf8");
 
   const output = await prettier.format(input, {
     parser: "markdown-compact-table-delimiters",
     plugins: [plugin],
-    markdownTableDelimiterLength: 5,
+    printWidth: 120,
   });
 
-  assert.match(output, /\| ----- \| ----- \|\n/);
+  assert.equal(output, expected);
 });
