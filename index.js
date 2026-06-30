@@ -10,6 +10,12 @@ const baseMarkdownPrinter = markdown.printers.mdast;
 const markdownLanguage = markdown.languages.find((language) => language.name === "Markdown");
 const mdxLanguage = markdown.languages.find((language) => language.name === "MDX");
 
+if (!markdownLanguage || !mdxLanguage) {
+  throw new Error(
+    "prettier-plugin-compact-markdown-table-delimiters requires Prettier's Markdown and MDX languages",
+  );
+}
+
 const languages = [
   {
     ...markdownLanguage,
@@ -61,7 +67,12 @@ function createCompactTableDelimiterPrinter() {
         return doc;
       }
 
-      const rendered = printer.printDocToString(doc, options).formatted;
+      // Render with LF so returned text is not CRLF-preconverted; Prettier applies
+      // options.endOfLine once on the final string (avoids \r\r\n corruption).
+      const rendered = printer.printDocToString(doc, {
+        ...options,
+        endOfLine: "lf",
+      }).formatted;
 
       return compactMarkdownTableDelimiterRows(
         rendered,
@@ -75,7 +86,7 @@ export function compactMarkdownTableDelimiterRows(
   markdownText,
   printWidth = 80,
 ) {
-  const lines = markdownText.split("\n");
+  const lines = markdownText.split("\n").map((line) => line.replace(/\r$/, ""));
   const compactedLines = [];
   let fence = null;
   let index = 0;
@@ -118,7 +129,7 @@ export function compactMarkdownTableDelimiterRows(
 
       if (
         parsedRows.length === block.length &&
-        parsedRows.some((row) => isDelimiterRow(row.cells))
+        isValidTableBlock(parsedRows)
       ) {
         compactedLines.push(
           ...formatTableBlock(parsedRows, printWidth),
@@ -135,6 +146,28 @@ export function compactMarkdownTableDelimiterRows(
   }
 
   return compactedLines.join("\n");
+}
+
+function isValidTableBlock(parsedRows) {
+  const delimiterIndex = parsedRows.findIndex((row) =>
+    isDelimiterRow(row.cells),
+  );
+
+  if (delimiterIndex === -1) {
+    return false;
+  }
+
+  // Single delimiter-only row, e.g. "| ---- | -------- |".
+  if (parsedRows.length === 1) {
+    return true;
+  }
+
+  // GFM tables place the delimiter row immediately after the header row.
+  if (delimiterIndex !== 1 || isDelimiterRow(parsedRows[0].cells)) {
+    return false;
+  }
+
+  return parsedRows[0].cells.length === parsedRows[1].cells.length;
 }
 
 function isTableRow(line) {
@@ -173,8 +206,16 @@ function isDelimiterRow(cells) {
   return cells.length > 0 && cells.every((cell) => isDelimiterCell(cell));
 }
 
+function findDelimiterRow(rows) {
+  return rows.find((row) => isDelimiterRow(row.cells));
+}
+
+function getContentRows(rows) {
+  return rows.filter((row) => !isDelimiterRow(row.cells));
+}
+
 function getColumnWidths(rows) {
-  const contentRows = rows.filter((row) => !isDelimiterRow(row.cells));
+  const contentRows = getContentRows(rows);
   if (contentRows.length === 0) {
     return [];
   }
@@ -189,34 +230,43 @@ function getColumnWidths(rows) {
 }
 
 function getColumnAlignments(rows) {
-  const delimiterRow = rows.find((row) => isDelimiterRow(row.cells));
+  const delimiterRow = findDelimiterRow(rows);
 
   if (!delimiterRow) {
     return rows[0]?.cells.map(() => "left") ?? [];
   }
 
-  return delimiterRow.cells.map((cell) => {
-    if (cell.startsWith(":") && cell.endsWith(":")) {
-      return "center";
-    }
-    if (cell.endsWith(":")) {
-      return "right";
-    }
-    return "left";
-  });
+  return delimiterRow.cells.map((cell) => parseDelimiterCell(cell).alignment);
 }
 
 function getTableRowLength(indent, cells) {
   return `${indent}| ${cells.join(" | ")} |`.length;
 }
 
-function getLayoutColumnWidths(contentRows, naturalWidths, printWidth) {
+function getMinColumnWidths(rows, columnCount) {
+  // A delimiter cell always renders at least `colonCount + 3` characters
+  // (formatDelimiterCellToWidth), so each column must be at least that wide or
+  // its content cells pad narrower than its own delimiter and the pipes
+  // misalign. Colon count comes from the actual delimiter cell, not the
+  // abstract alignment, since `:---` (1 colon) and `---` (0 colons) both read
+  // as "left".
+  const delimiterRow = findDelimiterRow(rows);
+
+  return Array.from({ length: columnCount }, (_, columnIndex) => {
+    const cell = delimiterRow?.cells[columnIndex] ?? "";
+    return 3 + parseDelimiterCell(cell).colonCount;
+  });
+}
+
+function getLayoutColumnWidths(contentRows, naturalWidths, printWidth, minColumnWidths) {
   const columnCount = naturalWidths.length;
   const indentLength = contentRows[0]?.indent.length ?? 0;
-  // The header label (GFM minimum 3) is the floor for every column, so the
-  // header row never overflows and stays on a single line within printWidth.
-  const headerWidths = (contentRows[0]?.cells ?? []).map((cell) =>
-    Math.max(3, cell.length),
+  // Each column's floor is its delimiter minimum (GFM `---` plus any alignment
+  // colons), so the header row never overflows, stays on a single line within
+  // printWidth, and never pads narrower than its own delimiter cell.
+  const minWidth = (columnIndex) => minColumnWidths[columnIndex] ?? 3;
+  const headerWidths = (contentRows[0]?.cells ?? []).map((cell, columnIndex) =>
+    Math.max(minWidth(columnIndex), cell.length),
   );
   const layoutWidths = [];
 
@@ -233,7 +283,7 @@ function getLayoutColumnWidths(contentRows, naturalWidths, printWidth) {
       .reduce((sum, width) => sum + width, 0);
     const maxAllowed = printWidth - fixed - assignedSum - reservedForLater;
 
-    const headerWidth = headerWidths[columnIndex] ?? 3;
+    const headerWidth = headerWidths[columnIndex] ?? minWidth(columnIndex);
     const natural = naturalWidths[columnIndex];
     if (natural <= maxAllowed) {
       // Whole column fits at natural width; pipes align for every cell.
@@ -249,28 +299,34 @@ function getLayoutColumnWidths(contentRows, naturalWidths, printWidth) {
       .map((row) => (row.cells[columnIndex] ?? "").length)
       .filter((length) => length <= maxAllowed);
     const widest = fittingCellWidths.length ? Math.max(...fittingCellWidths) : 0;
-    layoutWidths.push(Math.max(3, headerWidth, widest));
+    layoutWidths.push(Math.max(minWidth(columnIndex), headerWidth, widest));
   }
 
-  return layoutWidths.map((width) => Math.max(3, width));
+  return layoutWidths.map((width, columnIndex) =>
+    Math.max(minWidth(columnIndex), width),
+  );
 }
 
 function formatTableBlock(rows, printWidth) {
   const columnAlignments = getColumnAlignments(rows);
-  const contentRows = rows.filter((row) => !isDelimiterRow(row.cells));
-  const fullColumnWidths = getColumnWidths(rows);
+  const contentRows = getContentRows(rows);
+  const naturalColumnWidths = getColumnWidths(rows);
+  // Floor every column to its delimiter minimum so content cells never pad
+  // narrower than their own `---`/`:---:` delimiter and the pipes stay aligned.
+  const minColumnWidths = getMinColumnWidths(rows, naturalColumnWidths.length);
+  const fullColumnWidths = naturalColumnWidths.map((width, columnIndex) =>
+    Math.max(width, minColumnWidths[columnIndex]),
+  );
 
   if (contentRows.length === 0) {
-    return rows.map((row) => formatTableLine(formatCompactTableRow(row)));
+    return formatCompactBlock(rows);
   }
 
-  const fullAlignedRows = rows.map((row) => {
-    if (isDelimiterRow(row.cells)) {
-      return formatAlignedDelimiterRow(row, fullColumnWidths);
-    }
-
-    return formatAlignedContentRow(row, fullColumnWidths, columnAlignments);
-  });
+  const fullAlignedRows = mapAlignedRows(
+    rows,
+    fullColumnWidths,
+    columnAlignments,
+  );
 
   if (
     fullAlignedRows.every((row, rowIndex) =>
@@ -284,9 +340,10 @@ function formatTableBlock(rows, printWidth) {
     contentRows,
     fullColumnWidths,
     printWidth,
+    minColumnWidths,
   );
   const hybridDelimiterRow = formatAlignedDelimiterRow(
-    rows.find((row) => isDelimiterRow(row.cells)) ?? {
+    findDelimiterRow(rows) ?? {
       indent: contentRows[0].indent,
       cells: layoutWidths.map(() => "---"),
       trailingWhitespace: "",
@@ -298,7 +355,7 @@ function formatTableBlock(rows, printWidth) {
     getTableRowLength(hybridDelimiterRow.indent, hybridDelimiterRow.cells) >
     printWidth
   ) {
-    return rows.map((row) => formatTableLine(formatCompactTableRow(row)));
+    return formatCompactBlock(rows);
   }
 
   // Header, delimiter, and data rows all pad to the same layout widths, so
@@ -307,15 +364,27 @@ function formatTableBlock(rows, printWidth) {
   // end at their natural content — their closing pipe is intentionally not
   // realigned (see DEVELOP.md "Don't try to align the closing pipe of overflow
   // rows").
+  return formatAlignedBlock(rows, layoutWidths, columnAlignments);
+}
+
+function mapAlignedRows(rows, columnWidths, columnAlignments) {
   return rows.map((row) => {
     if (isDelimiterRow(row.cells)) {
-      return formatTableLine(formatAlignedDelimiterRow(row, layoutWidths));
+      return formatAlignedDelimiterRow(row, columnWidths);
     }
 
-    return formatTableLine(
-      formatAlignedContentRow(row, layoutWidths, columnAlignments),
-    );
+    return formatAlignedContentRow(row, columnWidths, columnAlignments);
   });
+}
+
+function formatAlignedBlock(rows, columnWidths, columnAlignments) {
+  return mapAlignedRows(rows, columnWidths, columnAlignments).map((row) =>
+    formatTableLine(row),
+  );
+}
+
+function formatCompactBlock(rows) {
+  return rows.map((row) => formatTableLine(formatCompactTableRow(row)));
 }
 
 function formatAlignedContentRow(row, columnWidths, columnAlignments) {
@@ -351,13 +420,11 @@ function formatCompactTableRow(row) {
 }
 
 function formatDelimiterCellToWidth(cell, width) {
-  const leftAligned = cell.startsWith(":");
-  const rightAligned = cell.endsWith(":");
-  const colonCount = (leftAligned ? 1 : 0) + (rightAligned ? 1 : 0);
+  const { leftAligned, rightAligned, colonCount } = parseDelimiterCell(cell);
   // GFM requires at least three hyphens per delimiter cell.
   const hyphenCount = Math.max(3, width - colonCount);
 
-  return `${leftAligned ? ":" : ""}${"-".repeat(hyphenCount)}${rightAligned ? ":" : ""}`;
+  return renderDelimiterCell(leftAligned, rightAligned, hyphenCount);
 }
 
 function formatTableLine(row) {
@@ -387,8 +454,26 @@ function isDelimiterCell(cell) {
   return /^:?-{3,}:?$/.test(cell);
 }
 
-function compactDelimiterCell(cell) {
+function parseDelimiterCell(cell) {
   const leftAligned = cell.startsWith(":");
   const rightAligned = cell.endsWith(":");
-  return `${leftAligned ? ":" : ""}${"-".repeat(3)}${rightAligned ? ":" : ""}`;
+  const colonCount = (leftAligned ? 1 : 0) + (rightAligned ? 1 : 0);
+  let alignment = "left";
+
+  if (leftAligned && rightAligned) {
+    alignment = "center";
+  } else if (rightAligned) {
+    alignment = "right";
+  }
+
+  return { leftAligned, rightAligned, colonCount, alignment };
+}
+
+function renderDelimiterCell(leftAligned, rightAligned, hyphenCount) {
+  return `${leftAligned ? ":" : ""}${"-".repeat(hyphenCount)}${rightAligned ? ":" : ""}`;
+}
+
+function compactDelimiterCell(cell) {
+  const { leftAligned, rightAligned } = parseDelimiterCell(cell);
+  return renderDelimiterCell(leftAligned, rightAligned, 3);
 }

@@ -169,6 +169,65 @@ test("compactMarkdownTableDelimiterRows preserves alignment markers", () => {
   assert.equal(output, "| :--- | ---: | :---: |");
 });
 
+test("compactMarkdownTableDelimiterRows pads content cells for left, right, and center alignment", () => {
+  const output = compactMarkdownTableDelimiterRows(
+    [
+      "| A | B | C |",
+      "| :--- | ---: | :---: |",
+      "| 1 | 2 | 3 |",
+    ].join("\n"),
+    80,
+  );
+
+  assert.equal(
+    output,
+    [
+      "| A    |    B |   C   |",
+      "| :--- | ---: | :---: |",
+      "| 1    |    2 |   3   |",
+    ].join("\n"),
+  );
+});
+
+test("compactMarkdownTableDelimiterRows preserves trailing whitespace on table lines", () => {
+  const output = compactMarkdownTableDelimiterRows(
+    ["| A | B |  ", "| --- | --- |", "| 1 | 2 |"].join("\n"),
+    80,
+  );
+
+  assert.equal(
+    output,
+    ["| A   | B   |  ", "| --- | --- |", "| 1   | 2   |"].join("\n"),
+  );
+});
+
+test("compactMarkdownTableDelimiterRows pads narrow columns to the delimiter minimum width", () => {
+  // A column whose content is 1-2 chars must still pad to 3 so its cells line
+  // up with its own `---` delimiter (regression: it used to stay width 1).
+  const output = compactMarkdownTableDelimiterRows(
+    ["| A |", "| --- |", "| 1 |"].join("\n"),
+    80,
+  );
+
+  assert.equal(output, ["| A   |", "| --- |", "| 1   |"].join("\n"));
+});
+
+test("compactMarkdownTableDelimiterRows floors narrow columns to delimiter width including alignment colons", () => {
+  // `:---`/`---:` delimiters render 4 wide and `:---:` 5 wide; narrow columns
+  // must floor to that so content cells align with the delimiter row.
+  const output = compactMarkdownTableDelimiterRows(
+    ["| A | B | C |", "| :--- | ---: | :---: |", "| 1 | 2 | 3 |"].join("\n"),
+    80,
+  );
+  const lines = output.split("\n");
+  const pipeColumns = lines.map(getPipeColumns);
+
+  assert.deepEqual(pipeColumns[0], pipeColumns[1]);
+  assert.deepEqual(pipeColumns[0], pipeColumns[2]);
+  assert.equal(lines[1], "| :--- | ---: | :---: |");
+  assert.match(lines[0], /^\| A {4}\| {4}B \| {3}C {3}\|$/);
+});
+
 test("compactMarkdownTableDelimiterRows compacts delimiter-only rows to minimum hyphens", () => {
   const input = "| ---- | -------- |";
   const output = compactMarkdownTableDelimiterRows(input);
@@ -228,7 +287,7 @@ test("prettier.format compacts tables via the MDX parser", async () => {
   assert.match(output, /export const x = 1;/);
 });
 
-test("compactMarkdownTableDelimiterRows compacts CRLF tables while preserving CRLF line endings", () => {
+test("compactMarkdownTableDelimiterRows compacts CRLF input to LF output", () => {
   const input = [
     "| Name | Description |",
     "| ---- | ---------- |",
@@ -237,8 +296,8 @@ test("compactMarkdownTableDelimiterRows compacts CRLF tables while preserving CR
 
   const output = compactMarkdownTableDelimiterRows(input);
 
-  assert.match(output, /\r\n/);
-  assert.equal(output.split("\r\n").length, 3);
+  assert.doesNotMatch(output, /\r/);
+  assert.equal(output.split("\n").length, 3);
   assert.match(output, /\| ---- \| -{3,} \|/);
   assert.match(output, /\| foo  \| bar\s+\|/);
 });
@@ -283,6 +342,43 @@ test("compactMarkdownTableDelimiterRows leaves ragged column counts with misalig
 
   assert.notDeepEqual(pipeColumns[0], pipeColumns[2]);
   assert.equal(pipeColumns[2].length, 3);
+});
+
+test("compactMarkdownTableDelimiterRows leaves prose with pipes and an orphaned delimiter unchanged", () => {
+  const input = [
+    "Use a | b syntax",
+    "Or c | d here",
+    "| --- | --- |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input, 80);
+
+  assert.equal(output, input);
+});
+
+test("compactMarkdownTableDelimiterRows leaves list-prefixed pipe lines unchanged", () => {
+  const input = [
+    "- | A | B |",
+    "  | --- | --- |",
+    "  | 1 | 2 |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input, 80);
+
+  assert.equal(output, input);
+});
+
+test("prettier.format with endOfLine crlf does not double carriage returns", async () => {
+  const input = "| A | B |\n| --- | --- |\n| 1 | 2 |";
+
+  const output = await prettier.format(input, {
+    parser: "markdown-compact-table-delimiters",
+    plugins: [plugin],
+    endOfLine: "crlf",
+  });
+
+  assert.doesNotMatch(output, /\r\r\n/);
+  assert.match(output, /\r\n/);
 });
 
 test("compactMarkdownTableDelimiterRows rewrites 4-space-indented tables with 3-space indent", () => {

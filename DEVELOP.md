@@ -10,7 +10,7 @@ Tests live in `test/index.test.js` and use Node's built-in test runner (`node --
 
 ## Full-document regression snapshot
 
-`prettier.format produces stable output for example.md` formats the repo's `example.md` (724 lines, many tables) through the full Prettier pipeline and compares the result to a checked-in fixture:
+`prettier.format produces stable output for example.md` formats the repo's `example.md` (719 lines, many tables) through the full Prettier pipeline and compares the result to a checked-in fixture:
 
 - Input: `example.md`
 - Expected output: `test/fixtures/example.formatted.md`
@@ -37,10 +37,11 @@ Then run `npm test` to confirm the fixture matches.
 
 ## Test coverage notes
 
-Several tests document **current behavior**, including known limitations noted in `CODE_REVIEW.md`:
+Several tests document **current behavior**, including known limitations:
 
 - **Hybrid layout:** when some rows exceed `printWidth`, leading columns keep natural width; a column that no longer fits stretches to the longest single-line row that still fits within `printWidth` (never below its header label); header and delimiter share those widths and stay on one line; long data cells stay on one line and may extend past the delimiter row.
-- CRLF line endings are compacted while preserving `\r\n`; carriage-return-only (`\r`) files are left unchanged because multi-row table detection never runs on a single logical line.
+- CRLF input is normalized to LF by the compaction function; use Prettier's `endOfLine` option for final CRLF output.
+- Carriage-return-only (`\r`) files are left unchanged because multi-row table detection never runs on a single logical line.
 - Ragged tables (mismatched column counts) produce misaligned pipes rather than padding missing cells.
 - Tables indented with four spaces are rewritten with a three-space indent.
 

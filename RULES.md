@@ -21,8 +21,15 @@ The plugin does not replace Prettier's Markdown formatter. It runs Prettier norm
 2. A line is a table row when, after up to 3 leading spaces of indent, its trimmed content contains a `|` character.
 3. A block is reformatted only if:
    - every line in the block parses as a table row, and
-   - at least one row is a **delimiter row** (see rule 8).
+   - the block passes **table structure checks** (see below).
 4. Blocks that fail those checks are copied through unchanged.
+
+**Table structure checks:**
+
+1. A single-row block is reformatted only when that row is a delimiter row.
+2. Multi-row blocks require the **first delimiter row at line index 1** (header row, then delimiter row), matching GFM table syntax.
+3. The header and delimiter rows must have the same number of cells.
+4. This rejects consecutive pipe-containing prose lines followed by an orphaned delimiter row.
 
 ---
 
@@ -87,6 +94,8 @@ Used when even the layout delimiter row (minimum `---` per cell at layout widths
 ### Natural column widths
 
 For each column, the **natural width** is the longest cell content in that column among all non-delimiter rows (including the header row).
+
+Every column also has a **minimum width** equal to its delimiter's rendered size — `3` hyphens plus any alignment colons (`---` → 3, `:---`/`---:` → 4, `:---:` → 5). All layout widths are floored to this minimum in every mode, so a narrow column's content cells never pad smaller than its own delimiter cell (which would misalign the pipes).
 
 ### Full aligned mode
 
@@ -173,9 +182,9 @@ A block consisting of a single delimiter-like row (no header or data) is compact
 
 ## 13. Line endings
 
-1. Input is split on `\n` only.
-2. Output is joined with `\n`.
-3. **CRLF** files (`\r\n`): trailing `\r` on each line is preserved through split/join, so `\r\n` line endings generally survive formatting.
+1. Input is split on `\n`; a trailing `\r` on each line (CRLF input) is stripped before processing.
+2. The compaction function always joins output with `\n`.
+3. When formatting through Prettier, use the `endOfLine` option (`lf`, `crlf`, or `auto`) for final line endings — the plugin returns LF internally so Prettier does not double-convert CRLF.
 4. **Carriage-return-only** files (`\r` with no `\n`): the file is treated as a single line, so multi-row table detection does not run and tables are left unchanged.
 
 ---
