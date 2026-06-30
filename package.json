@@ -1,6 +1,6 @@
 {
   "name": "prettier-plugin-compact-markdown-table-delimiters",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Prettier plugin that keeps Markdown table delimiter rows compact.",
   "type": "module",
   "main": "index.js",
