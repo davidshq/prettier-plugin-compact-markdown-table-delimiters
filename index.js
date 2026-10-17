@@ -186,20 +186,54 @@ function parseTableRow(line) {
   }
 
   const [, indent, row, trailingWhitespace] = match;
-  let body = row.trim();
+  const cells = splitTableCells(row.trim());
 
-  if (body.startsWith("|")) {
-    body = body.slice(1);
+  // Drop the empty cells produced by the optional leading and trailing pipes.
+  // An escaped trailing pipe (`\|`) stays inside the last cell, so it never
+  // leaves an empty cell behind and is not mistaken for the closing pipe.
+  // The row is trimmed, so an exactly-empty first or last cell can only come
+  // from a pipe at that edge.
+  if (cells.length > 1 && cells[0] === "") {
+    cells.shift();
   }
-  if (body.endsWith("|")) {
-    body = body.slice(0, -1);
+  if (cells.length > 1 && cells[cells.length - 1] === "") {
+    cells.pop();
   }
 
   return {
     indent,
-    cells: body.split("|").map((cell) => cell.trim()),
+    cells: cells.map((cell) => cell.trim()),
     trailingWhitespace,
   };
+}
+
+// GFM splits cells on unescaped pipes only; `\|` is cell content, including
+// inside code spans. Splitting on every `|` broke `a \| b` into two cells and
+// rewrote it as `a \  | b`.
+function splitTableCells(row) {
+  const cells = [];
+  let current = "";
+
+  for (let index = 0; index < row.length; index++) {
+    const character = row[index];
+
+    if (character === "\\" && index + 1 < row.length) {
+      current += character + row[index + 1];
+      index++;
+      continue;
+    }
+
+    if (character === "|") {
+      cells.push(current);
+      current = "";
+      continue;
+    }
+
+    current += character;
+  }
+
+  cells.push(current);
+  return cells;
 }
 
 function isDelimiterRow(cells) {

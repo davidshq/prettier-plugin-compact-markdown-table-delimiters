@@ -409,3 +409,46 @@ test("prettier.format produces stable output for example.md", async () => {
 
   assert.equal(output, expected);
 });
+
+test("compactMarkdownTableDelimiterRows keeps escaped pipes inside their cell", () => {
+  const input = [
+    "| A | B |",
+    "| --- | --- |",
+    "| `a \\| b` | x |",
+    "| Tasks \\| Projects | y |",
+  ].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+
+  assert.equal(
+    output,
+    [
+      "| A                 | B   |",
+      "| ----------------- | --- |",
+      "| `a \\| b`          | x   |",
+      "| Tasks \\| Projects | y   |",
+    ].join("\n"),
+  );
+});
+
+test("compactMarkdownTableDelimiterRows keeps an escaped pipe at the end of the last cell", () => {
+  const input = ["| A | B |", "| --- | --- |", "| 1 | ends \\| |"].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+
+  assert.match(output, /^\| 1 +\| ends \\\| \|$/m);
+});
+
+test("prettier.format is idempotent on tables with escaped pipes", async () => {
+  const input = "| A | B |\n| --- | --- |\n| `a \\| b` | x |\n| plain | y |\n";
+  const options = {
+    parser: "markdown-compact-table-delimiters",
+    plugins: [plugin],
+  };
+
+  const once = await prettier.format(input, options);
+  const twice = await prettier.format(once, options);
+
+  assert.match(once, /`a \\\| b`/);
+  assert.equal(twice, once);
+});
