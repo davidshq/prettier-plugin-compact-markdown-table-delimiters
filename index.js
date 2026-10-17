@@ -45,8 +45,31 @@ const printers = {
   [MDX_AST_FORMAT]: createCompactTableDelimiterPrinter(),
 };
 
+const options = {
+  tableLayout: {
+    category: "Markdown",
+    type: "choice",
+    default: "aligned",
+    description:
+      "How to lay out Markdown tables: pad columns to align pipes, or always keep them compact.",
+    choices: [
+      {
+        value: "aligned",
+        description:
+          "Pad cells and delimiter hyphens so pipes line up (compact only when too wide for printWidth).",
+      },
+      {
+        value: "compact",
+        description:
+          "Always trim cell padding and use minimum `---` delimiters.",
+      },
+    ],
+  },
+};
+
 const plugin = {
   languages,
+  options,
   parsers,
   printers,
 };
@@ -77,6 +100,7 @@ function createCompactTableDelimiterPrinter() {
       return compactMarkdownTableDelimiterRows(
         rendered,
         options.printWidth ?? 80,
+        options.tableLayout ?? "aligned",
       );
     },
   };
@@ -85,6 +109,7 @@ function createCompactTableDelimiterPrinter() {
 export function compactMarkdownTableDelimiterRows(
   markdownText,
   printWidth = 80,
+  tableLayout = "aligned",
 ) {
   const lines = markdownText.split("\n").map((line) => line.replace(/\r$/, ""));
   const compactedLines = [];
@@ -132,7 +157,7 @@ export function compactMarkdownTableDelimiterRows(
         isValidTableBlock(parsedRows)
       ) {
         compactedLines.push(
-          ...formatTableBlock(parsedRows, printWidth),
+          ...formatTableBlock(parsedRows, printWidth, tableLayout),
         );
         continue;
       }
@@ -341,7 +366,11 @@ function getLayoutColumnWidths(contentRows, naturalWidths, printWidth, minColumn
   );
 }
 
-function formatTableBlock(rows, printWidth) {
+function formatTableBlock(rows, printWidth, tableLayout) {
+  if (tableLayout === "compact") {
+    return formatCompactBlock(rows);
+  }
+
   const columnAlignments = getColumnAlignments(rows);
   const contentRows = getContentRows(rows);
   const naturalColumnWidths = getColumnWidths(rows);
@@ -485,7 +514,9 @@ function padCell(content, width, alignment) {
 }
 
 function isDelimiterCell(cell) {
-  return /^:?-{3,}:?$/.test(cell);
+  // Prettier's own table printer emits `:--`, `--:` and `:-:` for 3-wide aligned
+  // columns, so accept any delimiter at least 3 characters long (colons count).
+  return /^(?=.{3,}$):?-+:?$/.test(cell);
 }
 
 function parseDelimiterCell(cell) {

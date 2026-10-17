@@ -37,6 +37,19 @@ const config = {
 export default config;
 ```
 
+### Options
+
+| Option        | Values                   | Default   | Effect |
+| ------------- | ------------------------ | --------- | ------ |
+| `tableLayout` | `"aligned"`, `"compact"` | `aligned` | `aligned` pads cells and delimiter hyphens so pipes line up. `compact` always trims padding and uses minimum `---` delimiters (alignment colons kept), which keeps diffs small when one cell changes. |
+
+```js
+const config = {
+  plugins: [compactMarkdownTableDelimiters],
+  tableLayout: "compact", // omit for the default aligned layout
+};
+```
+
 Then run:
 
 ```sh

@@ -81,7 +81,7 @@ Used when full alignment would exceed `printWidth`, but a **layout delimiter row
 
 ### 5.3 Compact layout
 
-Used when even the layout delimiter row (minimum `---` per cell at layout widths) exceeds `printWidth`.
+Used for every table when the `tableLayout` option is `"compact"`. In the default `"aligned"` mode it is used only when even the layout delimiter row (minimum `---` per cell at layout widths) exceeds `printWidth`.
 
 1. Delimiter cells shrink to the GFM minimum: `---` (with alignment colons preserved).
 2. No cell padding is added.

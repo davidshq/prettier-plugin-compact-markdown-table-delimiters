@@ -452,3 +452,61 @@ test("prettier.format is idempotent on tables with escaped pipes", async () => {
   assert.match(once, /`a \\\| b`/);
   assert.equal(twice, once);
 });
+
+test("tableLayout defaults to aligned", async () => {
+  const input = "| A | Longer |\n| --- | --- |\n| 1 | 2 |\n";
+  const options = { parser: "markdown-compact-table-delimiters", plugins: [plugin] };
+
+  const output = await prettier.format(input, options);
+
+  assert.equal(output, await prettier.format(input, { ...options, tableLayout: "aligned" }));
+  assert.equal(output, "| A   | Longer |\n| --- | ------ |\n| 1   | 2      |\n");
+});
+
+test("tableLayout compact trims padding and keeps minimum delimiters", async () => {
+  const input = "| A   | Longer |\n| :-- | -----: |\n| 1   | 2      |\n";
+  const options = {
+    parser: "markdown-compact-table-delimiters",
+    plugins: [plugin],
+    tableLayout: "compact",
+  };
+
+  const output = await prettier.format(input, options);
+
+  assert.equal(output, "| A | Longer |\n| :--- | ---: |\n| 1 | 2 |\n");
+  assert.equal(await prettier.format(output, options), output);
+});
+
+test("tableLayout compact keeps escaped pipes and alignment markers", async () => {
+  const input = "| `a \\| b` | x |\n|:-:|--:|\n| long cell \\| | y |\n";
+  const options = {
+    parser: "markdown-compact-table-delimiters",
+    plugins: [plugin],
+    tableLayout: "compact",
+  };
+
+  const output = await prettier.format(input, options);
+
+  assert.equal(output, "| `a \\| b` | x |\n| :---: | ---: |\n| long cell \\| | y |\n");
+});
+
+test("tableLayout rejects unknown values", async () => {
+  await assert.rejects(
+    prettier.format("| A |\n| --- |\n", {
+      parser: "markdown-compact-table-delimiters",
+      plugins: [plugin],
+      tableLayout: "wide",
+    }),
+  );
+});
+
+test("compactMarkdownTableDelimiterRows recognizes Prettier's 3-wide aligned delimiters", () => {
+  const input = ["| A | B | C |", "| :-- | --: | :-: |", "| 1 | 2 | 3 |"].join("\n");
+
+  const output = compactMarkdownTableDelimiterRows(input);
+
+  assert.equal(
+    output,
+    ["| A    |    B |   C   |", "| :--- | ---: | :---: |", "| 1    |    2 |   3   |"].join("\n"),
+  );
+});
