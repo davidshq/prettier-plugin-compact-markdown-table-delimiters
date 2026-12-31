@@ -251,6 +251,45 @@ test("compactMarkdownTableDelimiterRows ignores delimiter-like rows in code fenc
   );
 });
 
+test("only spaces and tabs may follow a closing fence", () => {
+  for (const marker of ["```", "~~~"]) {
+    const block = [
+      marker + "text",
+      marker + "  not a closer",
+      "| ---- | -------- |",
+      "  " + marker + marker + " \t",
+    ].join("\n");
+
+    assert.equal(
+      compactMarkdownTableDelimiterRows(block + "\n| ---- | -------- |"),
+      block + "\n| --- | --- |",
+    );
+  }
+});
+
+test("prettier.format keeps an ignored code sample intact and compacts the next table", async () => {
+  const block = [
+    "<!-- prettier-ignore -->",
+    "```text",
+    "```data",
+    "| Name | Item |",
+    "| -------- | -------- |",
+    "| a | b |",
+    "```",
+  ].join("\n");
+  const table = "| Name | Item |\n| --- | --- |\n| a | b |\n";
+  const input = block + "\n\n" + table;
+  const options = {
+    parser: "markdown-compact-table-delimiters",
+    plugins: [plugin],
+    tableLayout: "compact",
+  };
+
+  const output = await prettier.format(input, options);
+  assert.equal(output, input);
+  assert.equal(await prettier.format(output, options), output);
+});
+
 test("prettier.format aligns delimiter rows with column widths via the plugin parser", async () => {
   const input = [
     "| Name | Description |",

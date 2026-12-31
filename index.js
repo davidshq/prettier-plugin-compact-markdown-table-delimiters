@@ -125,7 +125,8 @@ export function compactMarkdownTableDelimiterRows(
       if (
         fenceMatch &&
         fenceMatch[2][0] === fence.character &&
-        fenceMatch[2].length >= fence.length
+        fenceMatch[2].length >= fence.length &&
+        /^[ \t]*$/.test(line.slice(fenceMatch[0].length))
       ) {
         fence = null;
       }
